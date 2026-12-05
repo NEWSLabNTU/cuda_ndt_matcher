@@ -1,7 +1,7 @@
 use anyhow::Result;
 use arc_swap::ArcSwap;
 use geometry_msgs::msg::{PoseStamped, PoseWithCovariance, PoseWithCovarianceStamped};
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use rclrs::{
     Node, Publisher, QoSHistoryPolicy, QoSProfile, Service, Subscription, SubscriptionOptions,
     log_debug, log_error, log_info,
@@ -9,7 +9,7 @@ use rclrs::{
 use sensor_msgs::msg::PointCloud2;
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicI32, Ordering},
+    atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering},
 };
 use std_srvs::srv::SetBool;
 
@@ -362,11 +362,53 @@ fn create_subscriptions(
             scan_queue: scan_queue.clone(),
         };
 
+        // Latest-scan handoff. rclrs 0.7 takes every message off the subscription and
+        // queues a task for it in an unbounded executor queue, so KEEP_LAST(1) never
+        // drops a scan: when an alignment takes longer than the scan period, every scan
+        // is still aligned, ever later (seen on an AGX Orin under CARLA: 20 Hz scans,
+        // 72 ms alignments, poses 24 s behind after 50 s of driving, which the EKF
+        // rejects). The callback only stores the newest scan; one worker thread aligns
+        // the newest one there is and skips any it had no time for, as rclcpp's
+        // KEEP_LAST(1) does for Autoware's NDT.
+        let slot: Arc<(Mutex<Option<PointCloud2>>, Condvar)> =
+            Arc::new((Mutex::new(None), Condvar::new()));
+        let superseded = Arc::new(AtomicU64::new(0));
+        {
+            let slot = Arc::clone(&slot);
+            std::thread::Builder::new()
+                .name("ndt_points".into())
+                .spawn(move || {
+                    loop {
+                        let msg = {
+                            let (lock, cv) = &*slot;
+                            let mut latest = lock.lock();
+                            while latest.is_none() {
+                                cv.wait(&mut latest);
+                            }
+                            latest.take()
+                        };
+                        if let Some(msg) = msg {
+                            NdtScanMatcherNode::on_points(msg, &ctx);
+                        }
+                    }
+                })?;
+        }
+
         let mut opts = SubscriptionOptions::new("points_raw");
         opts.qos = sensor_qos;
 
         node.create_subscription(opts, move |msg: PointCloud2| {
-            NdtScanMatcherNode::on_points(msg, &ctx);
+            let (lock, cv) = &*slot;
+            if lock.lock().replace(msg).is_some() {
+                let n = superseded.fetch_add(1, Ordering::Relaxed) + 1;
+                if n.is_power_of_two() {
+                    log_info!(
+                        NODE_NAME,
+                        "{n} scan(s) superseded by a newer one before alignment (alignment slower than the scan rate)"
+                    );
+                }
+            }
+            cv.notify_one();
         })?
     };
 
