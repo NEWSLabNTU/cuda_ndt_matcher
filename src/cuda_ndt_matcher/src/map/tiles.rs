@@ -170,8 +170,17 @@ impl MapUpdateModule {
         let distance = self.distance_from_last_update(current_position);
         let needs_rebuild = *self.needs_rebuild.read();
 
-        // Check if we need to update (matches Autoware's should_update_map)
-        if !needs_rebuild && !self.should_update(current_position) {
+        // Rebuild only when the loaded tiles changed, as Autoware's NDT: its
+        // update_ndt() returns early when no tile was added or removed. Passing
+        // update_distance alone only moves the last update position (so the next tile
+        // request waits for another update_distance). A rebuild here copies every loaded
+        // point on the scan thread (5.4 M, three times, for CARLA Town01's one tile);
+        // done every update_distance it stalled the pose ~100 ms, and the EKF's "pose
+        // topic is delay" made Autoware's autonomous mode unavailable for that long.
+        if !needs_rebuild {
+            if self.should_update(current_position) {
+                *self.last_update_position.write() = Some(current_position.clone());
+            }
             let cached = self.cached_map_points.read();
             return MapUpdateResult {
                 updated: false,
@@ -490,9 +499,20 @@ mod tests {
         let points = module.check_and_update(&make_point(0.0, 0.0, 0.0));
         assert!(points.is_none());
 
-        // Call at distant position should update
+        // Past update_distance with the same tiles: no rebuild (Autoware's update_ndt()
+        // returns early when no tile was added or removed), but the update position moves
         let points = module.check_and_update(&make_point(10.0, 0.0, 0.0));
-        assert!(points.is_some());
+        assert!(points.is_none());
+        assert!(!module.should_update(&make_point(12.0, 0.0, 0.0)));
+
+        // A tile added: the next call rebuilds
+        module.add_tile(MapTile {
+            id: "tile_2".to_string(),
+            center: make_point(20.0, 0.0, 0.0),
+            points: vec![[20.0, 0.0, 0.0]],
+        });
+        let points = module.check_and_update(&make_point(12.0, 0.0, 0.0));
+        assert_eq!(points.map(|p| p.len()), Some(3));
     }
 
     #[test]

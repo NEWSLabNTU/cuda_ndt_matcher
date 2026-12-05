@@ -4,7 +4,7 @@ use geometry_msgs::msg::{PoseStamped, PoseWithCovariance, PoseWithCovarianceStam
 use parking_lot::{Condvar, Mutex};
 use rclrs::{
     Node, Publisher, QoSHistoryPolicy, QoSProfile, Service, Subscription, SubscriptionOptions,
-    log_debug, log_error, log_info,
+    log_debug, log_error, log_info, log_warn,
 };
 use sensor_msgs::msg::PointCloud2;
 use std::sync::{
@@ -370,7 +370,7 @@ fn create_subscriptions(
         // rejects). The callback only stores the newest scan; one worker thread aligns
         // the newest one there is and skips any it had no time for, as rclcpp's
         // KEEP_LAST(1) does for Autoware's NDT.
-        let slot: Arc<(Mutex<Option<PointCloud2>>, Condvar)> =
+        let slot: Arc<(Mutex<Option<(std::time::Instant, PointCloud2)>>, Condvar)> =
             Arc::new((Mutex::new(None), Condvar::new()));
         let superseded = Arc::new(AtomicU64::new(0));
         {
@@ -387,8 +387,23 @@ fn create_subscriptions(
                             }
                             latest.take()
                         };
-                        if let Some(msg) = msg {
+                        if let Some((arrived, msg)) = msg {
+                            // A pose more than 1 s behind its scan falls outside the
+                            // EKF's delay gate ("pose topic is delay"), which makes
+                            // localization WARN and Autoware's modes unavailable.
+                            let start = std::time::Instant::now();
                             NdtScanMatcherNode::on_points(msg, &ctx);
+                            let took = start.elapsed();
+                            let waited = start.duration_since(arrived);
+                            if waited + took > std::time::Duration::from_millis(300) {
+                                log_warn!(
+                                    NODE_NAME,
+                                    "Scan done {:.0} ms after it arrived (waited {:.0} ms, took {:.0} ms)",
+                                    (waited + took).as_secs_f64() * 1e3,
+                                    waited.as_secs_f64() * 1e3,
+                                    took.as_secs_f64() * 1e3
+                                );
+                            }
                         }
                     }
                 })?;
@@ -399,7 +414,7 @@ fn create_subscriptions(
 
         node.create_subscription(opts, move |msg: PointCloud2| {
             let (lock, cv) = &*slot;
-            if lock.lock().replace(msg).is_some() {
+            if lock.lock().replace((std::time::Instant::now(), msg)).is_some() {
                 let n = superseded.fetch_add(1, Ordering::Relaxed) + 1;
                 if n.is_power_of_two() {
                     log_info!(
