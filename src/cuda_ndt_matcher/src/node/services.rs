@@ -82,10 +82,10 @@ pub(crate) fn on_ndt_align(
             // while the stack boots, used to find no map and fail, and so did
             // every retry: nothing ever asked for the tiles around that pose.
             //
-            // Ask for them here. Not blocking on the reply, unlike upstream's
-            // synchronous update_map(): this node spins a single-threaded
-            // executor, so waiting here would stop the reply from ever being
-            // processed. The caller's next attempt finds the tiles.
+            // The service's async wrapper (init.rs) has already awaited the
+            // tiles, as upstream's synchronous update_map() does; this is left
+            // for a loader that was down or busy. Ask for them so the caller's
+            // next attempt finds them.
             let position = pose_utils::position_from_pose_cov(&initial_pose);
             let requested = map_loader
                 .request_map_update(&position, params.dynamic_map.map_radius as f32)
@@ -123,6 +123,14 @@ pub(crate) fn on_ndt_align(
             };
         }
     };
+
+    // The target must be this map before the search, as upstream's synchronous
+    // setInputTarget() makes it: a map loaded just above (or by on_points) is still
+    // being built in the background, and searching the old or empty target failed
+    // every particle ("No particles evaluated successfully") until the next retry.
+    if !ndt_manager.wait_for_update(std::time::Duration::from_secs(10)) {
+        log_warn!(NODE_NAME, "NDT align: the map's target is still being built after 10 s; aligning on the current one");
+    }
 
     // Run multi-particle initial pose estimation using TPE
     // Lock the active manager for the duration of pose estimation

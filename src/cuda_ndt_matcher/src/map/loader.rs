@@ -168,6 +168,47 @@ impl DynamicMapLoader {
         Ok(true)
     }
 
+    /// Load the tiles around a position and wait for them, as Autoware's NDT does in
+    /// its align service (map_update_module_->update_map(), synchronous). Awaited from
+    /// an async service, so the executor stays free to deliver the reply. Returns
+    /// whether tiles were received; false when the service is not up, a request is
+    /// already in flight (its reply lands through request_map_update's callback), or
+    /// the request failed.
+    pub(crate) async fn load_around(&self, position: &Point, map_radius: f32) -> bool {
+        if !self.service_is_ready() {
+            log_warn!(LOGGER_NAME, "pcd_loader_service not available for the align's map");
+            return false;
+        }
+        if self.request_pending.swap(true, Ordering::SeqCst) {
+            log_debug!(LOGGER_NAME, "Map update request already pending; the align does not wait");
+            return false;
+        }
+        let request = GetDifferentialPointCloudMap_Request {
+            area: AreaInfo {
+                center_x: position.x as f32,
+                center_y: position.y as f32,
+                radius: map_radius,
+            },
+            cached_ids: self.map_module.get_loaded_tile_ids(),
+        };
+        let reply = match self
+            .client
+            .call::<_, autoware_map_msgs::srv::GetDifferentialPointCloudMap_Response>(request)
+        {
+            Ok(promise) => promise.await.ok(),
+            Err(e) => {
+                log_error!(LOGGER_NAME, "Map request for the align failed: {e}");
+                None
+            }
+        };
+        let got = reply.is_some();
+        if let Some(response) = reply {
+            Self::handle_response(response, &self.map_module, &self.status);
+        }
+        self.request_pending.store(false, Ordering::SeqCst);
+        got
+    }
+
     /// Handle response from the map service.
     fn handle_response(
         response: autoware_map_msgs::srv::GetDifferentialPointCloudMap_Response,

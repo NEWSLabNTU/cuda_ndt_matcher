@@ -574,7 +574,11 @@ fn create_services(
         let skip_counter = Arc::clone(skip_counter);
         let divergence = Arc::clone(divergence);
 
-        node.create_service::<autoware_internal_localization_msgs::srv::PoseWithCovarianceStamped, _>(
+        // Async, so that it can wait for the map tiles around the requested pose, as
+        // Autoware's NDT does (its update_map() before the search), and still leave the
+        // single executor free to deliver the map service's reply. Without the map the
+        // first align used to fail, and pose_initializer retried 3 s later.
+        node.create_async_service::<autoware_internal_localization_msgs::srv::PoseWithCovarianceStamped, _>(
             "ndt_align_srv",
             move |req: super::state::PoseWithCovSrvRequest, _info: rclrs::ServiceInfo| {
                 #[cfg(feature = "debug-output")]
@@ -584,29 +588,49 @@ fn create_services(
                         *guard = Some(std::time::Instant::now());
                     }
                 }
-
-                let response = services::on_ndt_align(
-                    req,
-                    &ndt_manager,
-                    &map_module,
-                    &map_points,
-                    &map_loader,
-                    &latest_sensor_points,
-                    &params,
-                    &monte_carlo_pub,
-                );
-                // A successful align is the re-initialization that releases the
-                // divergence latch (L6). The skip count and NVTL window belong to
-                // the old pose, so they go with it.
-                if response.success {
-                    let mut monitor = divergence.lock();
-                    if let Some(was) = monitor.latched() {
-                        log_info!(NODE_NAME, "Re-initialized; divergence latch cleared ({was})");
+                let ndt_manager = Arc::clone(&ndt_manager);
+                let map_module = Arc::clone(&map_module);
+                let map_points = Arc::clone(&map_points);
+                let map_loader = Arc::clone(&map_loader);
+                let latest_sensor_points = Arc::clone(&latest_sensor_points);
+                let params = Arc::clone(&params);
+                let monte_carlo_pub = monte_carlo_pub.clone();
+                let skip_counter = Arc::clone(&skip_counter);
+                let divergence = Arc::clone(&divergence);
+                async move {
+                    if map_points.load().is_none() {
+                        let position = pose_utils::position_from_pose_cov(&req.pose_with_covariance);
+                        if map_loader
+                            .load_around(&position, params.dynamic_map.map_radius as f32)
+                            .await
+                        {
+                            log_info!(NODE_NAME, "NDT align: map tiles loaded for the requested pose");
+                        }
                     }
-                    monitor.reset();
-                    skip_counter.store(0, Ordering::SeqCst);
+
+                    let response = services::on_ndt_align(
+                        req,
+                        &ndt_manager,
+                        &map_module,
+                        &map_points,
+                        &map_loader,
+                        &latest_sensor_points,
+                        &params,
+                        &monte_carlo_pub,
+                    );
+                    // A successful align is the re-initialization that releases the
+                    // divergence latch (L6). The skip count and NVTL window belong to
+                    // the old pose, so they go with it.
+                    if response.success {
+                        let mut monitor = divergence.lock();
+                        if let Some(was) = monitor.latched() {
+                            log_info!(NODE_NAME, "Re-initialized; divergence latch cleared ({was})");
+                        }
+                        monitor.reset();
+                        skip_counter.store(0, Ordering::SeqCst);
+                    }
+                    response
                 }
-                response
             },
         )?
     };
