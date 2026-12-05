@@ -409,17 +409,23 @@ fn update_map_if_needed(
     if let Some(filtered_map) = ctx.map_module.check_and_update(position) {
         ctx.map_points.store(Arc::new(Some(filtered_map.clone())));
 
-        let debug_map_msg = pointcloud::to_pointcloud2(
-            &filtered_map,
-            &Header {
-                stamp: stamp.clone(),
-                frame_id: ctx.params.frame.map_frame.clone(),
-            },
-        );
-        let _ = ctx
-            .debug_pubs
-            .debug_loaded_pointcloud_map_pub
-            .publish(&debug_map_msg);
+        // Only when asked for, as Autoware's NDT: the message is the whole loaded map
+        // (5.4 M points, ~86 MB, for CARLA Town01), built and published on the alignment
+        // path. Published on every update, it stalled alignment and flooded the zenoh
+        // router a subscribed RViz shared with other traffic.
+        if ctx.params.dynamic_map.publish_loaded_map {
+            let debug_map_msg = pointcloud::to_pointcloud2(
+                &filtered_map,
+                &Header {
+                    stamp: stamp.clone(),
+                    frame_id: ctx.params.frame.map_frame.clone(),
+                },
+            );
+            let _ = ctx
+                .debug_pubs
+                .debug_loaded_pointcloud_map_pub
+                .publish(&debug_map_msg);
+        }
 
         let started = ctx
             .ndt_manager

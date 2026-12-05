@@ -293,6 +293,24 @@ impl DualNdtManager {
         false
     }
 
+    /// Wait until no background update is in progress, swapping each finished one in,
+    /// up to `timeout`. Returns whether the active target is then the newest. For the
+    /// align service: Autoware's NDT sets the target synchronously there, so an
+    /// align right after a map load searches the new map, not an empty or old one.
+    pub(crate) fn wait_for_update(&self, timeout: std::time::Duration) -> bool {
+        let start = std::time::Instant::now();
+        while self.is_update_in_progress() {
+            if self.swap_if_ready() {
+                continue; // a queued update may have started: wait for it too
+            }
+            if start.elapsed() > timeout {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        true
+    }
+
     /// Set the NDT target (blocking, for initial setup).
     ///
     /// This is a blocking operation that sets the target on the active manager.
@@ -468,6 +486,7 @@ mod tests {
                 update_distance: 20.0,
                 map_radius: 150.0,
                 lidar_radius: 100.0,
+                publish_loaded_map: false,
             },
             batch: BatchParams {
                 enabled: false,

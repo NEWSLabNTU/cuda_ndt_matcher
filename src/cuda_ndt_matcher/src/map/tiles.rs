@@ -327,6 +327,7 @@ mod tests {
             update_distance: 20.0,
             map_radius: 150.0,
             lidar_radius: 100.0,
+            publish_loaded_map: false,
         }
     }
 

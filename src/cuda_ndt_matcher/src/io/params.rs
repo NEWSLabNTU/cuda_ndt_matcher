@@ -159,6 +159,10 @@ pub(crate) struct DynamicMapParams {
     pub(crate) update_distance: f64,
     pub(crate) map_radius: f64,
     pub(crate) lidar_radius: f64,
+    /// Publish debug/loaded_pointcloud_map on each map update (Autoware's
+    /// publish_loaded_map, default false). The whole loaded map, several million
+    /// points, converted and published on the alignment path.
+    pub(crate) publish_loaded_map: bool,
 }
 
 /// GNSS regularization configuration
@@ -418,6 +422,11 @@ impl NdtParams {
                 lidar_radius: node
                     .declare_parameter("dynamic_map_loading.lidar_radius")
                     .default(100.0)
+                    .mandatory()?
+                    .get(),
+                publish_loaded_map: node
+                    .declare_parameter("dynamic_map_loading.publish_loaded_map")
+                    .default(false)
                     .mandatory()?
                     .get(),
             },

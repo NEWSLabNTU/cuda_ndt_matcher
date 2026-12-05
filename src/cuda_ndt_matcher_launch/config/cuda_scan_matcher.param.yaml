@@ -167,6 +167,8 @@
       update_distance: 20.0
       map_radius: 150.0
       lidar_radius: 100.0
+      # Publish debug/loaded_pointcloud_map (the whole loaded map) on each map update
+      publish_loaded_map: false
 
     # Divergence detection in scan_matching_status, latched ERROR until a
     # successful ndt_align (re-initialization). Detector 1 is
