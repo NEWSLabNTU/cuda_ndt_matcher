@@ -507,7 +507,7 @@ mod tests {
 
     /// Autoware marks the initial pose reliable when the best particle's NVTL is above
     /// the configured gate (converged_param_nearest_voxel_transformation_likelihood),
-    /// not above a fixed 2.3: Lab 3's indoor gate is 1.3 at resolution 1.0.
+    /// not above a fixed 2.3: an indoor gate can be 1.3 at resolution 1.0.
     #[test]
     fn test_reliable_follows_the_configured_gate() {
         assert!(is_reliable(1.655, 1.3));
