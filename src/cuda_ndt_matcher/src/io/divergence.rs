@@ -3,7 +3,7 @@
 //! The scan matcher's own convergence gate decides, one scan at a time, whether
 //! to publish a pose. It says nothing about whether localization as a whole has
 //! gone wrong, and two failures get past it on the Ming-Da replays
-//! (superproject `docs/roadmaps/8-autonomous-driving.md`, "L6 design (desk)"):
+//! (superproject `docs/design/localization-divergence.md`):
 //!
 //! 1. **Skips.** After a 3 m lateral jump every scan hit the 30-iteration cap
 //!    and nothing was published for 55 s, while `scan_matching_status` stayed
