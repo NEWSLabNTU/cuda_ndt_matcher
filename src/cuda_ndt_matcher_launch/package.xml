@@ -9,6 +9,8 @@
   <buildtool_depend>ament_cmake</buildtool_depend>
 
   <exec_depend>cuda_ndt_matcher</exec_depend>
+  <!-- launch/util/util.launch.xml, localization_pointcloud_backend:=cuda -->
+  <exec_depend>autoware_cuda_pointcloud_preprocessor</exec_depend>
 
   <test_depend>ament_cmake_pytest</test_depend>
   <test_depend>ament_index_python</test_depend>
